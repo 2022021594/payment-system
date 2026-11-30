@@ -26,4 +26,13 @@ class FakePaymentGatewayTest {
 		assertThat(gateway.cancel("order-1", 1_000L).approved()).isTrue();
 	}
 
+	@Test
+	void issuesNewTransactionIdPerSuccess() {
+		String approved = gateway.approve("order-1", 1_000L).transactionId();
+		String canceled = gateway.cancel("order-1", 1_000L).transactionId();
+
+		assertThat(approved).isNotBlank();
+		assertThat(canceled).isNotBlank().isNotEqualTo(approved);
+	}
+
 }

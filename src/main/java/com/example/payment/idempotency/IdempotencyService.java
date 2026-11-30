@@ -18,7 +18,8 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>
  * 요청 실행과 응답 저장은 한 트랜잭션이라 함께 커밋되거나 함께 롤백된다. 같은 키의 동시 요청은
  * 트랜잭션 단위 advisory lock으로 직렬화하므로, 뒤따르는 요청은 먼저 끝난 요청의 응답을 재사용한다.
- * 예외로 끝난 요청은 저장하지 않으므로 같은 키로 다시 실행된다.
+ * 예외로 끝난 요청은 저장하지 않으므로 같은 키로 다시 실행된다. 단, {@link CommittedFailureException}은
+ * 응답은 저장하지 않되 요청이 남긴 DB 변경은 커밋한다.
  */
 @Service
 public class IdempotencyService {
@@ -41,7 +42,7 @@ public class IdempotencyService {
 	/**
 	 * @param fingerprint 요청의 의미를 나타내는 문자열(메서드, 경로, 본문 값). 같은 키에 다른 값이 오면 거절한다.
 	 */
-	@Transactional
+	@Transactional(noRollbackFor = CommittedFailureException.class)
 	public <T> T execute(String key, String fingerprint, Class<T> responseType, Supplier<T> action) {
 		if (key == null || key.isBlank() || key.length() > MAX_KEY_LENGTH) {
 			throw new InvalidIdempotencyKeyException();

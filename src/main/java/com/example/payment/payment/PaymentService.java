@@ -9,10 +9,14 @@ public class PaymentService {
 
 	private final PaymentRepository paymentRepository;
 
+	private final PaymentHistoryRepository paymentHistoryRepository;
+
 	private final PaymentGateway paymentGateway;
 
-	public PaymentService(PaymentRepository paymentRepository, PaymentGateway paymentGateway) {
+	public PaymentService(PaymentRepository paymentRepository, PaymentHistoryRepository paymentHistoryRepository,
+			PaymentGateway paymentGateway) {
 		this.paymentRepository = paymentRepository;
+		this.paymentHistoryRepository = paymentHistoryRepository;
 		this.paymentGateway = paymentGateway;
 	}
 
@@ -21,13 +25,16 @@ public class PaymentService {
 		if (paymentRepository.findByOrderId(orderId).isPresent()) {
 			throw new DuplicateOrderException(orderId);
 		}
+		Payment payment;
 		try {
 			// 동시 요청이 위 확인을 함께 통과해도 DB 유니크 제약이 막는다.
-			return paymentRepository.saveAndFlush(new Payment(orderId, amount));
+			payment = paymentRepository.saveAndFlush(new Payment(orderId, amount));
 		}
 		catch (DataIntegrityViolationException e) {
 			throw new DuplicateOrderException(orderId);
 		}
+		paymentHistoryRepository.save(PaymentHistory.created(payment));
+		return payment;
 	}
 
 	@Transactional(readOnly = true)
@@ -51,20 +58,24 @@ public class PaymentService {
 			throw new InvalidPaymentStateException(payment.getStatus(), PaymentStatus.APPROVED);
 		}
 		PaymentGatewayResult result = paymentGateway.approve(payment.getOrderId(), payment.getAmount());
+		PaymentEvent event;
 		if (result.approved()) {
 			payment.approve();
+			event = PaymentEvent.APPROVED;
 		}
 		else {
 			payment.fail();
+			event = PaymentEvent.APPROVAL_REJECTED;
 		}
+		paymentHistoryRepository.save(PaymentHistory.of(payment, event, PaymentStatus.READY, result));
 		return payment;
 	}
 
 	/**
 	 * 승인된 결제를 전액 취소한다. PG가 취소에 성공했을 때만 CANCELED로 바꾸고,
-	 * 거절되면 상태를 그대로 둔 채 {@link PaymentCancelRejectedException}을 던진다.
+	 * 거절되면 상태를 그대로 둔 채 거절 이력을 남기고 {@link PaymentCancelRejectedException}을 던진다.
 	 */
-	@Transactional
+	@Transactional(noRollbackFor = PaymentCancelRejectedException.class)
 	public Payment cancel(Long id) {
 		Payment payment = paymentRepository.findByIdForUpdate(id).orElseThrow(() -> new PaymentNotFoundException(id));
 		if (payment.getStatus() != PaymentStatus.APPROVED) {
@@ -72,9 +83,13 @@ public class PaymentService {
 		}
 		PaymentGatewayResult result = paymentGateway.cancel(payment.getOrderId(), payment.getAmount());
 		if (!result.approved()) {
+			paymentHistoryRepository.save(
+					PaymentHistory.of(payment, PaymentEvent.CANCEL_REJECTED, PaymentStatus.APPROVED, result));
 			throw new PaymentCancelRejectedException(result.reason());
 		}
 		payment.cancel();
+		paymentHistoryRepository.save(
+				PaymentHistory.of(payment, PaymentEvent.CANCELED, PaymentStatus.APPROVED, result));
 		return payment;
 	}
 

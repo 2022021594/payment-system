@@ -24,6 +24,9 @@ class PaymentServiceTest {
 	PaymentRepository repository;
 
 	@Mock
+	PaymentHistoryRepository historyRepository;
+
+	@Mock
 	PaymentGateway gateway;
 
 	@InjectMocks
@@ -92,7 +95,7 @@ class PaymentServiceTest {
 	void approvesReadyPayment() {
 		Payment payment = new Payment("order-1", 1_000L);
 		when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(payment));
-		when(gateway.approve("order-1", 1_000L)).thenReturn(PaymentGatewayResult.success());
+		when(gateway.approve("order-1", 1_000L)).thenReturn(PaymentGatewayResult.success("tx-1"));
 
 		assertThat(service.approve(1L).getStatus()).isEqualTo(PaymentStatus.APPROVED);
 	}
@@ -132,7 +135,7 @@ class PaymentServiceTest {
 	@Test
 	void cancelsApprovedPayment() {
 		when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(approvedPayment()));
-		when(gateway.cancel("order-1", 1_000L)).thenReturn(PaymentGatewayResult.success());
+		when(gateway.cancel("order-1", 1_000L)).thenReturn(PaymentGatewayResult.success("tx-1"));
 
 		assertThat(service.cancel(1L).getStatus()).isEqualTo(PaymentStatus.CANCELED);
 	}

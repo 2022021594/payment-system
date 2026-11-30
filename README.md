@@ -18,7 +18,7 @@ Java 25 + Spring Boot 4.1 + Gradle + PostgreSQL 기반 결제 시스템.
 
 **구현됨**
 
-- [x] 프로젝트 기본 세팅: Java 25, Spring Boot 4.1.1, PostgreSQL 17, Flyway(`V1`~`V3`), Testcontainers
+- [x] 프로젝트 기본 세팅: Java 25, Spring Boot 4.1.1, PostgreSQL 17, Flyway(`V1`~`V4`), Testcontainers
 - [x] 결제 생성 `POST /payments`: READY 상태, KRW 고정, 금액은 `long`/`BIGINT`, 같은 `orderId`는 409
 - [x] 요청 값 검증: `orderId` 비어 있지 않음·64자 이하, `amount` 양수 (실패 시 400)
 - [x] 결제 조회 `GET /payments/{id}`, `GET /payments?orderId=` (없으면 404)
@@ -28,16 +28,16 @@ Java 25 + Spring Boot 4.1 + Gradle + PostgreSQL 기반 결제 시스템.
 - [x] PG 연동 경계: `PaymentGateway` 인터페이스 + `FakePaymentGateway`
 - [x] 승인·취소 동시 처리 방지: 결제 행 잠금(`PESSIMISTIC_WRITE`)
 - [x] 멱등성 키 `Idempotency-Key`: 생성·승인·취소에 적용, 요청 동시 처리는 advisory lock으로 직렬화
+- [x] 결제 이력 `payment_history`: 생성·승인·취소와 PG 거절을 PG 거래 ID·거절 사유와 함께 기록
 - [x] 오류 응답: 처리하는 예외와 Spring MVC 표준 예외를 ProblemDetail(RFC 9457) 형식으로 응답
-- [x] 테스트 73개: 엔티티·서비스 단위, `@WebMvcTest`, `@DataJpaTest`, `@SpringBootTest` 통합, 동시성 (Testcontainers 사용)
+- [x] 테스트 80개: 엔티티·서비스 단위, `@WebMvcTest`, `@DataJpaTest`, `@SpringBootTest` 통합, 동시성 (Testcontainers 사용)
 
 **아직 안 한 일**
 
 - [ ] 실제 PG 연동 (현재는 Fake: 승인은 1,000만 원 이하만 허용, 취소는 항상 성공)
 - [ ] 부분 취소 (현재는 전액 취소만)
 - [ ] PG 성공 후 DB 저장 실패 시 정합성 처리 (보상, 재시도, 대사)
-- [ ] PG 거래 ID·거절 사유 저장 (DB에 컬럼 없음)
-- [ ] 결제 상태 변경 이력 테이블
+- [ ] 결제 이력 조회 API (이력은 DB에만 저장)
 - [ ] 멱등성 키 만료·정리 (`idempotency_record`가 계속 쌓임)
 - [ ] `orderId` 형식 검증 (현재는 길이만 검증)
 - [ ] 처리되지 않은 예외(500)에 대한 공통 응답 핸들러
@@ -73,6 +73,8 @@ flowchart TD
 
     Service -- "생성·조회·상태 저장<br/>승인·취소는 행 잠금" --> Repo["PaymentRepository"]
     Repo <--> DB[("PostgreSQL<br/>payment")]
+    Service -- "상태 변경 이력 추가" --> HistoryRepo["PaymentHistoryRepository"]
+    HistoryRepo <--> HistoryDB[("PostgreSQL<br/>payment_history")]
     Service -- "승인·취소만 호출" --> Gateway["PaymentGateway<br/>(FakePaymentGateway)"]
 
     Controller -. "예외 발생 시" .-> Handler["PaymentExceptionHandler<br/>IdempotencyExceptionHandler<br/>→ ProblemDetail (400/404/409/422)"]
@@ -152,8 +154,20 @@ src/main/resources/
 - 같은 키로 같은 요청을 다시 보내면 처음 응답을 그대로 돌려줍니다(승인을 재시도해도 409가 아니라 처음의 200 응답).
 - 같은 키로 **다른** 요청을 보내면 422로 거절합니다. 키가 비었거나 64자를 넘으면 400입니다.
 - 같은 키의 동시 요청은 PostgreSQL advisory lock으로 직렬화되어, 먼저 끝난 요청의 응답을 재사용합니다.
-- 요청 처리와 응답 저장은 한 트랜잭션입니다. 예외로 끝난 요청(404, 409, 422 등)은 저장하지 않으므로 같은 키로 다시 실행됩니다.
+- 요청 처리와 응답 저장은 한 트랜잭션입니다. 예외로 끝난 요청(404, 409, 422 등)은 저장하지 않으므로 같은 키로 다시 실행됩니다. PG 취소 거절(422)은 응답을 저장하지 않지만 거절 이력은 커밋합니다.
 - 헤더를 생략하면 기존과 동일하게 동작합니다(예: 이미 승인된 결제를 다시 승인하면 409).
+
+### 결제 이력 (`payment_history`)
+
+결제에 일어난 일을 결제 처리와 같은 트랜잭션에서 한 줄씩 추가합니다. 조회 API는 아직 없습니다.
+
+| `event` | `from_status` → `to_status` | 함께 남는 값 |
+|---|---|---|
+| `CREATED` | 없음 → `READY` | |
+| `APPROVED` | `READY` → `APPROVED` | `pg_transaction_id` |
+| `APPROVAL_REJECTED` | `READY` → `FAILED` | `reason` |
+| `CANCELED` | `APPROVED` → `CANCELED` | `pg_transaction_id` |
+| `CANCEL_REJECTED` | `APPROVED` → `APPROVED` | `reason` |
 
 ## 추후 계획
 
@@ -163,7 +177,7 @@ src/main/resources/
 
 - **PG 취소 성공 후 DB 저장 실패 (정합성 문제)**: PG 취소는 성공했는데 우리 DB의 상태 변경(CANCELED) 저장이 실패하면, PG에서는 취소됐지만 우리 DB에는 APPROVED로 남습니다. 현재는 보상 처리나 재시도, 대사(reconciliation)를 구현하지 않았습니다. 승인도 같은 구조입니다.
 - **PG 호출 중 행 잠금 유지**: 승인·취소는 결제 행을 잠근 채 PG를 호출합니다. 중복 처리는 막지만, 실제 PG처럼 응답이 느리면 DB 연결과 잠금을 오래 점유합니다.
-- **PG 거래 정보 미저장**: PG 거래 ID와 거절 사유를 DB에 저장하지 않습니다.
+- **이력에 남지 않는 경우**: PG 호출이 예외(통신 오류, 타임아웃)로 끝나거나 PG 성공 후 커밋이 실패하면 이력도 함께 롤백됩니다. 따라서 이 이력만으로는 PG와의 대사를 할 수 없습니다. `V4` 적용 전에 만든 결제의 과거 이력은 채우지 않습니다.
 - **멱등성 키 보관 기간**: `idempotency_record`를 삭제하는 로직(TTL, 정리 배치)이 없어 계속 쌓입니다. 키를 일정 기간 뒤 만료시키는 정리 작업이 필요합니다.
 - **PG 취소 거절은 재시도 시 PG를 다시 호출**: 거절(422)은 저장하지 않으므로 같은 키로 재시도하면 PG에 다시 요청합니다. 승인 거절은 결제가 FAILED가 되는 정상 응답(200)이라 저장됩니다.
 - **Fake PG**: `FakePaymentGateway`가 연동되어 있습니다. 승인은 1,000만 원 이하만 허용하고 취소는 항상 성공합니다.

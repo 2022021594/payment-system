@@ -1,0 +1,25 @@
+name: build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+
+      # Testcontainers가 러너의 Docker로 PostgreSQL을 띄우므로 DB 서비스 설정은 필요 없다.
+      - run: ./gradlew build

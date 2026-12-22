@@ -62,9 +62,14 @@ public class PaymentController {
 	@PostMapping("/{id}/cancel")
 	public PaymentResponse cancel(
 			@RequestHeader(name = IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
-			@PathVariable Long id) {
-		return idempotent(idempotencyKey, "POST /payments/" + id + "/cancel",
-				() -> PaymentResponse.from(paymentService.cancel(id)));
+			@PathVariable Long id,
+			@Valid @RequestBody(required = false) PaymentCancelRequest request) {
+		String fingerprint = "POST /payments/" + id + "/cancel";
+		if (request == null) {
+			return idempotent(idempotencyKey, fingerprint, () -> PaymentResponse.from(paymentService.cancel(id)));
+		}
+		return idempotent(idempotencyKey, fingerprint + "|" + request.amount(),
+				() -> PaymentResponse.from(paymentService.cancel(id, request.amount())));
 	}
 
 	/** 멱등성 키가 있으면 한 번만 실행하고 응답을 재사용하며, 없으면 그대로 실행한다. */

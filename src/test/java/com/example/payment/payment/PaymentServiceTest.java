@@ -153,7 +153,7 @@ class PaymentServiceTest {
 	@Test
 	void rejectsCancelOfAlreadyCanceledPayment() {
 		Payment payment = approvedPayment();
-		payment.cancel();
+		payment.cancel(1_000L);
 		when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(payment));
 
 		assertThatThrownBy(() -> service.cancel(1L)).isInstanceOf(InvalidPaymentStateException.class);
@@ -173,6 +173,35 @@ class PaymentServiceTest {
 		when(repository.findByIdForUpdate(1L)).thenReturn(Optional.empty());
 
 		assertThatThrownBy(() -> service.cancel(1L)).isInstanceOf(PaymentNotFoundException.class);
+	}
+
+	@Test
+	void partiallyCancelsWithRequestedAmount() {
+		when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(approvedPayment()));
+		when(gateway.cancel("order-1", 400L)).thenReturn(PaymentGatewayResult.success("tx-1"));
+
+		Payment payment = service.cancel(1L, 400L);
+
+		assertThat(payment.getStatus()).isEqualTo(PaymentStatus.PARTIALLY_CANCELED);
+		assertThat(payment.getCanceledAmount()).isEqualTo(400L);
+	}
+
+	@Test
+	void cancelWithoutAmountCancelsOnlyRemaining() {
+		Payment payment = approvedPayment();
+		payment.cancel(400L);
+		when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(payment));
+		when(gateway.cancel("order-1", 600L)).thenReturn(PaymentGatewayResult.success("tx-2"));
+
+		assertThat(service.cancel(1L).getStatus()).isEqualTo(PaymentStatus.CANCELED);
+	}
+
+	@Test
+	void doesNotCallGatewayWhenAmountExceedsRemaining() {
+		when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(approvedPayment()));
+
+		assertThatThrownBy(() -> service.cancel(1L, 1_001L)).isInstanceOf(CancelAmountExceededException.class);
+		verify(gateway, never()).cancel(any(), anyLong());
 	}
 
 }

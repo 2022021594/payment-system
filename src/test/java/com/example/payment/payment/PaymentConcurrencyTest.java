@@ -136,4 +136,18 @@ class PaymentConcurrencyTest {
 		verify(gateway, times(1)).approve(anyString(), anyLong());
 	}
 
+	@Test
+	void concurrentPartialCancelsNeverExceedPaymentAmount() throws Exception {
+		Long id = createReady().getId();
+		paymentService.approve(id);
+
+		// 5,000원을 2,000원씩 동시에 취소하면 두 건만 성공해야 한다.
+		Outcome outcome = runConcurrently(() -> paymentService.cancel(id, 2_000L));
+
+		assertThat(outcome.successes()).hasSize(2);
+		assertThat(outcome.failures()).hasSize(THREADS - 2).allMatch(e -> e instanceof CancelAmountExceededException);
+		verify(gateway, times(2)).cancel(anyString(), anyLong());
+		assertThat(paymentService.getById(id).getCanceledAmount()).isEqualTo(4_000L);
+	}
+
 }

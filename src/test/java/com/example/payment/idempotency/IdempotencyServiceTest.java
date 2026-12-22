@@ -30,7 +30,7 @@ class IdempotencyServiceTest {
 	}
 
 	private static PaymentResponse response(long id) {
-		return new PaymentResponse(id, "order-" + id, 1_000L, "KRW", PaymentStatus.APPROVED, null);
+		return new PaymentResponse(id, "order-" + id, 1_000L, "KRW", PaymentStatus.APPROVED, null, 0L);
 	}
 
 	@Test

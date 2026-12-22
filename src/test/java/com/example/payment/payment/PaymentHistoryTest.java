@@ -132,4 +132,39 @@ class PaymentHistoryTest {
 		assertThat(historyOf(payment)).hasSize(1);
 	}
 
+	@Test
+	void recordsAmountOfEachPartialCancel() {
+		Payment payment = createReady(5_000L);
+		paymentService.approve(payment.getId());
+
+		paymentService.cancel(payment.getId(), 2_000L);
+		paymentService.cancel(payment.getId());
+
+		assertThat(historyOf(payment))
+				.extracting(PaymentHistory::getFromStatus, PaymentHistory::getToStatus, PaymentHistory::getAmount)
+				.containsExactly(
+						tuple(null, PaymentStatus.READY, 5_000L),
+						tuple(PaymentStatus.READY, PaymentStatus.APPROVED, 5_000L),
+						tuple(PaymentStatus.APPROVED, PaymentStatus.PARTIALLY_CANCELED, 2_000L),
+						tuple(PaymentStatus.PARTIALLY_CANCELED, PaymentStatus.CANCELED, 3_000L));
+		assertThat(paymentService.getById(payment.getId()).getCanceledAmount()).isEqualTo(5_000L);
+	}
+
+	@Test
+	void rejectedPartialCancelKeepsCanceledAmount() {
+		Payment payment = createReady(5_000L);
+		paymentService.approve(payment.getId());
+		paymentService.cancel(payment.getId(), 2_000L);
+		doReturn(PaymentGatewayResult.rejected("취소 불가")).when(gateway).cancel(payment.getOrderId(), 1_000L);
+
+		assertThatThrownBy(() -> paymentService.cancel(payment.getId(), 1_000L))
+				.isInstanceOf(PaymentCancelRejectedException.class);
+
+		PaymentHistory last = historyOf(payment).getLast();
+		assertThat(last.getEvent()).isEqualTo(PaymentEvent.CANCEL_REJECTED);
+		assertThat(last.getToStatus()).isEqualTo(PaymentStatus.PARTIALLY_CANCELED);
+		assertThat(last.getAmount()).isEqualTo(1_000L);
+		assertThat(paymentService.getById(payment.getId()).getCanceledAmount()).isEqualTo(2_000L);
+	}
+
 }

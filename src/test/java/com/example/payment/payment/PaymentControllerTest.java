@@ -172,7 +172,7 @@ class PaymentControllerTest {
 	void cancelsPayment() throws Exception {
 		Payment payment = new Payment("order-1", 15_000L);
 		payment.approve();
-		payment.cancel();
+		payment.cancel(15_000L);
 		when(paymentService.cancel(1L)).thenReturn(payment);
 
 		mockMvc.perform(post("/payments/1/cancel"))
@@ -218,7 +218,7 @@ class PaymentControllerTest {
 	@Test
 	void delegatesToIdempotencyServiceWhenHeaderIsPresent() throws Exception {
 		when(idempotencyService.execute(eq("key-1"), eq("POST /payments/1/approve"), eq(PaymentResponse.class), any()))
-				.thenReturn(new PaymentResponse(1L, "order-1", 1_000L, "KRW", PaymentStatus.APPROVED, null));
+				.thenReturn(new PaymentResponse(1L, "order-1", 1_000L, "KRW", PaymentStatus.APPROVED, null, 0L));
 
 		mockMvc.perform(post("/payments/1/approve").header("Idempotency-Key", "key-1"))
 				.andExpect(status().isOk())
@@ -234,6 +234,39 @@ class PaymentControllerTest {
 
 		postJson("{\"orderId\": \"order-1\", \"amount\": 1000}", "key-1")
 				.andExpect(status().isUnprocessableContent());
+	}
+
+	private ResultActions cancelWith(String body) throws Exception {
+		return mockMvc.perform(post("/payments/1/cancel").contentType(MediaType.APPLICATION_JSON).content(body));
+	}
+
+	@Test
+	void partiallyCancelsPayment() throws Exception {
+		Payment payment = new Payment("order-1", 15_000L);
+		payment.approve();
+		payment.cancel(5_000L);
+		when(paymentService.cancel(1L, 5_000L)).thenReturn(payment);
+
+		cancelWith("{\"amount\": 5000}")
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.status").value("PARTIALLY_CANCELED"))
+				.andExpect(jsonPath("$.canceledAmount").value(5000));
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "{}", "{\"amont\": 5000}", "{\"amount\": null}", "{\"amount\": 0}", "{\"amount\": -1}" })
+	void rejectsCancelBodyWithoutPositiveAmount(String body) throws Exception {
+		cancelWith(body).andExpect(status().isBadRequest());
+		verifyNoInteractions(paymentService);
+	}
+
+	@Test
+	void returnsUnprocessableWhenCancelAmountExceedsRemaining() throws Exception {
+		when(paymentService.cancel(1L, 5_000L)).thenThrow(new CancelAmountExceededException(5_000L, 1_000L));
+
+		cancelWith("{\"amount\": 5000}")
+				.andExpect(status().isUnprocessableContent())
+				.andExpect(jsonPath("$.status").value(422));
 	}
 
 }

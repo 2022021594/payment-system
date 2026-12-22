@@ -33,6 +33,11 @@ public class PaymentExceptionHandler extends ResponseEntityExceptionHandler {
 		return ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_CONTENT, e.getMessage());
 	}
 
+	@ExceptionHandler(CancelAmountExceededException.class)
+	ProblemDetail handleCancelAmountExceeded(CancelAmountExceededException e) {
+		return ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_CONTENT, e.getMessage());
+	}
+
 	@ExceptionHandler(PaymentNotFoundException.class)
 	ProblemDetail handleNotFound(PaymentNotFoundException e) {
 		return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());

@@ -67,29 +67,45 @@ public class PaymentService {
 			payment.fail();
 			event = PaymentEvent.APPROVAL_REJECTED;
 		}
-		paymentHistoryRepository.save(PaymentHistory.of(payment, event, PaymentStatus.READY, result));
+		paymentHistoryRepository.save(PaymentHistory.of(payment, event, PaymentStatus.READY, payment.getAmount(), result));
 		return payment;
 	}
 
-	/**
-	 * 승인된 결제를 전액 취소한다. PG가 취소에 성공했을 때만 CANCELED로 바꾸고,
-	 * 거절되면 상태를 그대로 둔 채 거절 이력을 남기고 {@link PaymentCancelRejectedException}을 던진다.
-	 */
+	/** 남은 금액을 전부 취소한다. 규칙은 {@link #cancel(Long, long)}과 같다. */
 	@Transactional(noRollbackFor = PaymentCancelRejectedException.class)
 	public Payment cancel(Long id) {
+		Payment payment = findForCancel(id);
+		return requestCancel(payment, payment.getCancelableAmount());
+	}
+
+	/**
+	 * 결제 금액 중 {@code amount}원을 취소한다. PG가 취소에 성공했을 때만 상태와 누적 취소 금액을 바꾸고,
+	 * 거절되면 그대로 둔 채 거절 이력을 남기고 {@link PaymentCancelRejectedException}을 던진다.
+	 * 행 잠금을 잡은 채 잔액을 확인하므로 동시 요청이 결제 금액을 넘겨 취소하지 못한다.
+	 */
+	@Transactional(noRollbackFor = PaymentCancelRejectedException.class)
+	public Payment cancel(Long id, long amount) {
+		return requestCancel(findForCancel(id), amount);
+	}
+
+	private Payment findForCancel(Long id) {
 		Payment payment = paymentRepository.findByIdForUpdate(id).orElseThrow(() -> new PaymentNotFoundException(id));
-		if (payment.getStatus() != PaymentStatus.APPROVED) {
-			throw new InvalidPaymentStateException(payment.getStatus(), PaymentStatus.CANCELED);
-		}
-		PaymentGatewayResult result = paymentGateway.cancel(payment.getOrderId(), payment.getAmount());
+		payment.validateCancelable();
+		return payment;
+	}
+
+	private Payment requestCancel(Payment payment, long amount) {
+		payment.validateCancel(amount);
+		PaymentStatus fromStatus = payment.getStatus();
+		PaymentGatewayResult result = paymentGateway.cancel(payment.getOrderId(), amount);
 		if (!result.approved()) {
 			paymentHistoryRepository.save(
-					PaymentHistory.of(payment, PaymentEvent.CANCEL_REJECTED, PaymentStatus.APPROVED, result));
+					PaymentHistory.of(payment, PaymentEvent.CANCEL_REJECTED, fromStatus, amount, result));
 			throw new PaymentCancelRejectedException(result.reason());
 		}
-		payment.cancel();
+		payment.cancel(amount);
 		paymentHistoryRepository.save(
-				PaymentHistory.of(payment, PaymentEvent.CANCELED, PaymentStatus.APPROVED, result));
+				PaymentHistory.of(payment, PaymentEvent.CANCELED, fromStatus, amount, result));
 		return payment;
 	}
 

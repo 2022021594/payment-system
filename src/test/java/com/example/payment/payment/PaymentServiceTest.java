@@ -4,7 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -12,6 +15,7 @@ import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -135,7 +139,7 @@ class PaymentServiceTest {
 	@Test
 	void cancelsApprovedPayment() {
 		when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(approvedPayment()));
-		when(gateway.cancel("order-1", 1_000L)).thenReturn(PaymentGatewayResult.success("tx-1"));
+		when(gateway.cancel(eq("order-1"), eq(1_000L), anyString())).thenReturn(PaymentGatewayResult.success("tx-1"));
 
 		assertThat(service.cancel(1L).getStatus()).isEqualTo(PaymentStatus.CANCELED);
 	}
@@ -144,7 +148,7 @@ class PaymentServiceTest {
 	void keepsStatusWhenGatewayRejectsCancel() {
 		Payment payment = approvedPayment();
 		when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(payment));
-		when(gateway.cancel("order-1", 1_000L)).thenReturn(PaymentGatewayResult.rejected("취소 불가"));
+		when(gateway.cancel(eq("order-1"), eq(1_000L), anyString())).thenReturn(PaymentGatewayResult.rejected("취소 불가"));
 
 		assertThatThrownBy(() -> service.cancel(1L)).isInstanceOf(PaymentCancelRejectedException.class);
 		assertThat(payment.getStatus()).isEqualTo(PaymentStatus.APPROVED);
@@ -157,7 +161,7 @@ class PaymentServiceTest {
 		when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(payment));
 
 		assertThatThrownBy(() -> service.cancel(1L)).isInstanceOf(InvalidPaymentStateException.class);
-		verify(gateway, never()).cancel(any(), anyLong());
+		verify(gateway, never()).cancel(any(), anyLong(), any());
 	}
 
 	@Test
@@ -165,7 +169,7 @@ class PaymentServiceTest {
 		when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(new Payment("order-1", 1_000L)));
 
 		assertThatThrownBy(() -> service.cancel(1L)).isInstanceOf(InvalidPaymentStateException.class);
-		verify(gateway, never()).cancel(any(), anyLong());
+		verify(gateway, never()).cancel(any(), anyLong(), any());
 	}
 
 	@Test
@@ -178,7 +182,7 @@ class PaymentServiceTest {
 	@Test
 	void partiallyCancelsWithRequestedAmount() {
 		when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(approvedPayment()));
-		when(gateway.cancel("order-1", 400L)).thenReturn(PaymentGatewayResult.success("tx-1"));
+		when(gateway.cancel(eq("order-1"), eq(400L), anyString())).thenReturn(PaymentGatewayResult.success("tx-1"));
 
 		Payment payment = service.cancel(1L, 400L);
 
@@ -191,7 +195,7 @@ class PaymentServiceTest {
 		Payment payment = approvedPayment();
 		payment.cancel(400L);
 		when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(payment));
-		when(gateway.cancel("order-1", 600L)).thenReturn(PaymentGatewayResult.success("tx-2"));
+		when(gateway.cancel(eq("order-1"), eq(600L), anyString())).thenReturn(PaymentGatewayResult.success("tx-2"));
 
 		assertThat(service.cancel(1L).getStatus()).isEqualTo(PaymentStatus.CANCELED);
 	}
@@ -201,7 +205,45 @@ class PaymentServiceTest {
 		when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(approvedPayment()));
 
 		assertThatThrownBy(() -> service.cancel(1L, 1_001L)).isInstanceOf(CancelAmountExceededException.class);
-		verify(gateway, never()).cancel(any(), anyLong());
+		verify(gateway, never()).cancel(any(), anyLong(), any());
+	}
+
+	@Test
+	void cancelsAllWhenAmountEqualsRemaining() {
+		Payment payment = approvedPayment();
+		payment.cancel(400L);
+		when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(payment));
+		when(gateway.cancel(eq("order-1"), eq(600L), anyString())).thenReturn(PaymentGatewayResult.success("tx-2"));
+
+		Payment canceled = service.cancel(1L, 600L);
+
+		assertThat(canceled.getStatus()).isEqualTo(PaymentStatus.CANCELED);
+		assertThat(canceled.getCanceledAmount()).isEqualTo(1_000L);
+	}
+
+	@Test
+	void passesCancelRequestIdToGateway() {
+		when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(approvedPayment()));
+		when(gateway.cancel("order-1", 400L, "req-1")).thenReturn(PaymentGatewayResult.success("tx-1"));
+
+		service.cancel(1L, 400L, "req-1");
+
+		verify(gateway).cancel("order-1", 400L, "req-1");
+	}
+
+	@Test
+	void generatesNewCancelRequestIdPerCallWithoutOne() {
+		Payment payment = new Payment("order-1", 1_000L);
+		payment.approve();
+		when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(payment));
+		when(gateway.cancel(eq("order-1"), eq(100L), anyString())).thenReturn(PaymentGatewayResult.success("tx"));
+		ArgumentCaptor<String> requestIds = ArgumentCaptor.forClass(String.class);
+
+		service.cancel(1L, 100L);
+		service.cancel(1L, 100L);
+
+		verify(gateway, times(2)).cancel(eq("order-1"), eq(100L), requestIds.capture());
+		assertThat(requestIds.getAllValues()).doesNotContainNull().doesNotHaveDuplicates();
 	}
 
 }

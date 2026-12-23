@@ -15,6 +15,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -117,7 +118,7 @@ class PaymentConcurrencyTest {
 
 		assertThat(outcome.successes()).hasSize(1);
 		assertThat(outcome.failures()).hasSize(THREADS - 1).allMatch(e -> e instanceof InvalidPaymentStateException);
-		verify(gateway, times(1)).cancel(anyString(), anyLong());
+		verify(gateway, times(1)).cancel(anyString(), anyLong(), anyString());
 		assertThat(paymentService.getById(id).getStatus()).isEqualTo(PaymentStatus.CANCELED);
 	}
 
@@ -146,8 +147,28 @@ class PaymentConcurrencyTest {
 
 		assertThat(outcome.successes()).hasSize(2);
 		assertThat(outcome.failures()).hasSize(THREADS - 2).allMatch(e -> e instanceof CancelAmountExceededException);
-		verify(gateway, times(2)).cancel(anyString(), anyLong());
+		verify(gateway, times(2)).cancel(anyString(), anyLong(), anyString());
 		assertThat(paymentService.getById(id).getCanceledAmount()).isEqualTo(4_000L);
+	}
+
+	@Test
+	void concurrentPartialAndFullCancelsNeverExceedPaymentAmount() throws Exception {
+		Long id = createReady().getId();
+		paymentService.approve(id);
+		AtomicInteger turn = new AtomicInteger();
+
+		// 절반은 2,000원 부분 취소, 절반은 잔액 전부 취소를 동시에 보낸다.
+		Outcome outcome = runConcurrently(() -> turn.getAndIncrement() % 2 == 0
+				? paymentService.cancel(id, 2_000L)
+				: paymentService.cancel(id));
+
+		assertThat(outcome.successes()).isNotEmpty();
+		assertThat(outcome.failures()).allMatch(
+				e -> e instanceof CancelAmountExceededException || e instanceof InvalidPaymentStateException);
+		verify(gateway, times(outcome.successes().size())).cancel(anyString(), anyLong(), anyString());
+		Payment payment = paymentService.getById(id);
+		assertThat(payment.getStatus()).isEqualTo(PaymentStatus.CANCELED);
+		assertThat(payment.getCanceledAmount()).isEqualTo(5_000L);
 	}
 
 }

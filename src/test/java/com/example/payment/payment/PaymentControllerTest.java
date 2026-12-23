@@ -293,21 +293,21 @@ class PaymentControllerTest {
 	}
 
 	@Test
-	void usesIdempotencyKeyAsCancelRequestId() throws Exception {
+	void derivesCancelRequestIdFromPaymentIdAndIdempotencyKey() throws Exception {
 		Payment payment = new Payment("order-1", 15_000L);
 		payment.approve();
 		payment.cancel(5_000L);
 		when(idempotencyService.execute(eq("key-1"), eq("POST /payments/1/cancel|5000"), eq(PaymentResponse.class),
 				any()))
 				.thenAnswer(invocation -> invocation.<Supplier<PaymentResponse>>getArgument(3).get());
-		when(paymentService.cancel(1L, 5_000L, "key-1")).thenReturn(payment);
+		when(paymentService.cancel(1L, 5_000L, "cancel:1:key-1")).thenReturn(payment);
 
 		mockMvc.perform(post("/payments/1/cancel").contentType(MediaType.APPLICATION_JSON)
 				.header("Idempotency-Key", "key-1").content("{\"amount\": 5000}"))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.canceledAmount").value(5000));
 
-		verify(paymentService).cancel(1L, 5_000L, "key-1");
+		verify(paymentService).cancel(1L, 5_000L, "cancel:1:key-1");
 	}
 
 	@Test

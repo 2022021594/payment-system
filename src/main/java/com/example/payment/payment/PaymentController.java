@@ -59,12 +59,32 @@ public class PaymentController {
 				() -> PaymentResponse.from(paymentService.approve(id)));
 	}
 
+	/**
+	 * 본문이 없으면 잔액 전부를, {@code {"amount": n}}이면 그 금액만 취소한다. 본문이 객체가 아니면
+	 * {@link PaymentCancelRequestBodyAdvice}가 400으로 거절한다.
+	 * <p>
+	 * 멱등성 키가 있으면 그 키로 PG 취소 요청 ID를 만들어, 같은 키로 재시도한 취소가 PG에서 두 번 환불되지 않게 한다.
+	 */
 	@PostMapping("/{id}/cancel")
 	public PaymentResponse cancel(
 			@RequestHeader(name = IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
-			@PathVariable Long id) {
-		return idempotent(idempotencyKey, "POST /payments/" + id + "/cancel",
-				() -> PaymentResponse.from(paymentService.cancel(id)));
+			@PathVariable Long id,
+			@Valid @RequestBody(required = false) PaymentCancelRequest request) {
+		String cancelRequestId = idempotencyKey != null
+				? scopedCancelRequestId(id, idempotencyKey)
+				: PaymentService.newCancelRequestId();
+		String fingerprint = "POST /payments/" + id + "/cancel";
+		if (request == null) {
+			return idempotent(idempotencyKey, fingerprint,
+					() -> PaymentResponse.from(paymentService.cancel(id, cancelRequestId)));
+		}
+		return idempotent(idempotencyKey, fingerprint + "|" + request.amount(),
+				() -> PaymentResponse.from(paymentService.cancel(id, request.amount(), cancelRequestId)));
+	}
+
+	/** 클라이언트가 정한 멱등성 키를 그대로 PG에 보내지 않고, 결제 ID와 묶어 이 결제의 취소로만 쓰이게 한다. */
+	static String scopedCancelRequestId(Long paymentId, String idempotencyKey) {
+		return "cancel:" + paymentId + ":" + idempotencyKey;
 	}
 
 	/** 멱등성 키가 있으면 한 번만 실행하고 응답을 재사용하며, 없으면 그대로 실행한다. */

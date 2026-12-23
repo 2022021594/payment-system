@@ -37,6 +37,10 @@ public class PaymentHistory {
 	@Column(name = "to_status", nullable = false, updatable = false, length = 20)
 	private PaymentStatus toStatus;
 
+	/** 이 이력이 다룬 금액. 취소 이력은 이번에 요청한 취소 금액이다. */
+	@Column(nullable = false, updatable = false)
+	private long amount;
+
 	@Column(name = "pg_transaction_id", updatable = false, length = 100)
 	private String pgTransactionId;
 
@@ -49,26 +53,27 @@ public class PaymentHistory {
 	protected PaymentHistory() {
 	}
 
-	private PaymentHistory(Payment payment, PaymentEvent event, PaymentStatus fromStatus, String pgTransactionId,
-			String reason) {
+	private PaymentHistory(Payment payment, PaymentEvent event, PaymentStatus fromStatus, long amount,
+			String pgTransactionId, String reason) {
 		this.paymentId = payment.getId();
 		this.event = event;
 		this.fromStatus = fromStatus;
 		this.toStatus = payment.getStatus();
+		this.amount = amount;
 		this.pgTransactionId = pgTransactionId;
 		this.reason = reason;
 	}
 
 	public static PaymentHistory created(Payment payment) {
-		return new PaymentHistory(payment, PaymentEvent.CREATED, null, null, null);
+		return new PaymentHistory(payment, PaymentEvent.CREATED, null, payment.getAmount(), null, null);
 	}
 
 	/**
 	 * PG 호출 결과를 기록한다. 상태 변경을 마친 {@code payment}를 넘겨야 {@code toStatus}가 맞게 남는다.
 	 */
 	public static PaymentHistory of(Payment payment, PaymentEvent event, PaymentStatus fromStatus,
-			PaymentGatewayResult result) {
-		return new PaymentHistory(payment, event, fromStatus, result.transactionId(), result.reason());
+			long amount, PaymentGatewayResult result) {
+		return new PaymentHistory(payment, event, fromStatus, amount, result.transactionId(), result.reason());
 	}
 
 	@PrePersist
@@ -94,6 +99,10 @@ public class PaymentHistory {
 
 	public PaymentStatus getToStatus() {
 		return toStatus;
+	}
+
+	public long getAmount() {
+		return amount;
 	}
 
 	public String getPgTransactionId() {

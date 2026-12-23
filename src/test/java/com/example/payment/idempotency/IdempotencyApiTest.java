@@ -1,10 +1,14 @@
 package com.example.payment.idempotency;
 
 import static org.hamcrest.Matchers.equalTo;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
@@ -30,6 +34,9 @@ class IdempotencyApiTest {
 
 	@Autowired
 	JsonMapper jsonMapper;
+
+	@Autowired
+	IdempotencyRecordRepository idempotencyRecordRepository;
 
 	private static String uuid() {
 		return UUID.randomUUID().toString();
@@ -119,6 +126,38 @@ class IdempotencyApiTest {
 	@Test
 	void tooLongKeyIsBadRequest() throws Exception {
 		create("k".repeat(65), uuid(), 5_000).andExpect(status().isBadRequest());
+	}
+
+	private ResultActions cancel(long id, String key, long amount) throws Exception {
+		return mockMvc.perform(post("/payments/" + id + "/cancel").header("Idempotency-Key", key)
+				.contentType(MediaType.APPLICATION_JSON).content("{\"amount\": " + amount + "}"));
+	}
+
+	@Test
+	void retryingPartialCancelWithSameKeyCancelsOnce() throws Exception {
+		long id = createAndGetId(uuid(), 5_000);
+		postTo("/payments/" + id + "/approve", null).andExpect(status().isOk());
+		String key = uuid();
+
+		cancel(id, key, 2_000).andExpect(status().isOk()).andExpect(jsonPath("$.canceledAmount").value(2000));
+		cancel(id, key, 2_000).andExpect(status().isOk()).andExpect(jsonPath("$.canceledAmount").value(2000));
+		mockMvc.perform(get("/payments/" + id)).andExpect(jsonPath("$.canceledAmount").value(2000));
+
+		cancel(id, key, 1_000).andExpect(status().isUnprocessableContent());
+		postTo("/payments/" + id + "/cancel", key).andExpect(status().isUnprocessableContent());
+	}
+
+	@Test
+	void replaysResponseStoredBeforeCanceledAmountExisted() throws Exception {
+		String key = uuid();
+		String fingerprint = "POST /payments/1/cancel";
+		String hash = HexFormat.of().formatHex(
+				MessageDigest.getInstance("SHA-256").digest(fingerprint.getBytes(StandardCharsets.UTF_8)));
+		idempotencyRecordRepository.save(new IdempotencyRecord(key, hash, """
+				{"id":1,"orderId":"old","amount":5000,"currency":"KRW","status":"CANCELED","createdAt":"2026-01-01T00:00:00Z"}
+				"""));
+
+		postTo("/payments/1/cancel", key).andExpect(status().isOk()).andExpect(jsonPath("$.orderId").value("old"));
 	}
 
 }

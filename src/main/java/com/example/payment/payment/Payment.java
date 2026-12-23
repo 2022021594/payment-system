@@ -32,6 +32,10 @@ public class Payment {
 	@Column(nullable = false, length = 3)
 	private String currency;
 
+	/** 지금까지 취소한 금액의 합. */
+	@Column(name = "canceled_amount", nullable = false)
+	private long canceledAmount;
+
 	@Enumerated(EnumType.STRING)
 	@Column(nullable = false, length = 20)
 	private PaymentStatus status;
@@ -71,8 +75,35 @@ public class Payment {
 		transitionTo(PaymentStatus.FAILED, PaymentStatus.READY);
 	}
 
-	public void cancel() {
-		transitionTo(PaymentStatus.CANCELED, PaymentStatus.APPROVED);
+	/**
+	 * {@code cancelAmount}원을 취소한다. 잔액이 남으면 PARTIALLY_CANCELED, 모두 취소되면 CANCELED가 된다.
+	 */
+	public void cancel(long cancelAmount) {
+		validateCancel(cancelAmount);
+		this.canceledAmount += cancelAmount;
+		this.status = this.canceledAmount == this.amount ? PaymentStatus.CANCELED : PaymentStatus.PARTIALLY_CANCELED;
+	}
+
+	/** 상태를 바꾸지 않고 취소할 수 있는지만 확인한다. PG를 호출하기 전에 쓴다. */
+	public void validateCancel(long cancelAmount) {
+		validateCancelable();
+		if (cancelAmount <= 0) {
+			throw new IllegalArgumentException("취소 금액은 0보다 커야 합니다: " + cancelAmount);
+		}
+		if (cancelAmount > getCancelableAmount()) {
+			throw new CancelAmountExceededException(cancelAmount, getCancelableAmount());
+		}
+	}
+
+	public void validateCancelable() {
+		if (this.status != PaymentStatus.APPROVED && this.status != PaymentStatus.PARTIALLY_CANCELED) {
+			throw new InvalidPaymentStateException(this.status, PaymentStatus.CANCELED);
+		}
+	}
+
+	/** 아직 취소하지 않은 금액. */
+	public long getCancelableAmount() {
+		return amount - canceledAmount;
 	}
 
 	private void transitionTo(PaymentStatus target, PaymentStatus required) {
@@ -92,6 +123,10 @@ public class Payment {
 
 	public long getAmount() {
 		return amount;
+	}
+
+	public long getCanceledAmount() {
+		return canceledAmount;
 	}
 
 	public String getCurrency() {
